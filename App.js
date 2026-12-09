@@ -4,6 +4,7 @@ import {
   Text,
   View,
   ScrollView,
+  FlatList,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -1035,7 +1036,8 @@ const INITIAL_NOTIFICATIONS = [
 // =================================================================
 
 // Reusable Header Component with Safe Status Bar Handling (Anggota 1)
-const AppHeader = ({ title, subtitle, onOpenNotif, unreadCount, onOpenScheduleUpload }) => {
+// WEEK 13 – ANGGOTA 2: React.memo untuk mencegah re-render saat props tidak berubah
+const AppHeader = React.memo(({ title, subtitle, onOpenNotif, unreadCount, onOpenScheduleUpload }) => {
   const { themeColors: COLORS, styles } = useStudyMate();
   return (
     <View style={styles.headerContainer}>
@@ -1074,10 +1076,10 @@ const AppHeader = ({ title, subtitle, onOpenNotif, unreadCount, onOpenScheduleUp
       </View>
     </View>
   );
-};
+});
 
 // Reusable Badge Chip
-const Badge = ({ label, color, bg, icon }) => {
+const Badge = React.memo(({ label, color, bg, icon }) => {
   const { themeColors: COLORS, styles } = useStudyMate();
   return (
     <View style={[styles.badgeContainer, { backgroundColor: bg || COLORS.primaryLight }]}>
@@ -1087,10 +1089,10 @@ const Badge = ({ label, color, bg, icon }) => {
       </Text>
     </View>
   );
-};
+});
 
 // Dynamic Stat Card for Dashboard (Anggota 1)
-const StatCard = ({ title, value, subtitle, icon, iconColor, bgColor, cardWidth }) => {
+const StatCard = React.memo(({ title, value, subtitle, icon, iconColor, bgColor, cardWidth }) => {
   const { styles } = useStudyMate();
   return (
     <View style={[styles.statCard, { width: cardWidth, borderLeftColor: iconColor, borderLeftWidth: 4 }]}>
@@ -1112,10 +1114,11 @@ const StatCard = ({ title, value, subtitle, icon, iconColor, bgColor, cardWidth 
       </View>
     </View>
   );
-};
+});
 
 // Material Card Component (Anggota 2 & Week 7 Upgrade)
-const MaterialCard = ({
+// WEEK 13 – ANGGOTA 2: React.memo untuk optimasi daftar materi
+const MaterialCard = React.memo(({
   material,
   onPress,
   onToggleStudied,
@@ -1266,10 +1269,11 @@ const MaterialCard = ({
       </View>
     </View>
   );
-};
+});
 
 // Course Card Component (Anggota 2)
-const CourseCard = ({ course, materialCount, studiedCount, onPress }) => {
+// WEEK 13 – ANGGOTA 2: React.memo untuk mencegah re-render kartu mata kuliah
+const CourseCard = React.memo(({ course, materialCount, studiedCount, onPress }) => {
   const { styles } = useStudyMate();
   const progressPercent =
     materialCount > 0 ? Math.round((studiedCount / materialCount) * 100) : 0;
@@ -1324,10 +1328,11 @@ const CourseCard = ({ course, materialCount, studiedCount, onPress }) => {
       </View>
     </TouchableOpacity>
   );
-};
+});
 
 // Task Item Component (Anggota 2)
-const TaskItem = ({ task, onToggle, onDelete }) => {
+// WEEK 13 – ANGGOTA 2: React.memo untuk mencegah re-render item tugas
+const TaskItem = React.memo(({ task, onToggle, onDelete }) => {
   const { themeColors: COLORS, styles } = useStudyMate();
   return (
     <View style={[styles.taskItemCard, task.completed && styles.taskItemCardCompleted]}>
@@ -1400,7 +1405,7 @@ const TaskItem = ({ task, onToggle, onDelete }) => {
       </TouchableOpacity>
     </View>
   );
-};
+});
 
 // =================================================================
 // WEEK 6 – ANGGOTA 2: UI STATE COMPONENTS (Loading, Success, Error, Empty, Offline)
@@ -2195,6 +2200,7 @@ function StudyMateApp() {
   const [newGeofenceName, setNewGeofenceName] = useState('');
   const [newGeofenceRadius, setNewGeofenceRadius] = useState('200');
   const locationSubRef = useRef(null); // ref for location subscription cleanup
+  const isLocationWatchWantedRef = useRef(false); // WEEK 13: cegah race condition async watchPositionAsync
 
   // =================================================================
   // WEEK 11 – ANGGOTA 1: Push Notification States & Refs
@@ -2217,10 +2223,26 @@ function StudyMateApp() {
     shakeToRefresh: true,
   });
 
-  // Mutable refs untuk mencegah stale closure pada accelerometer subscription
+  // Mutable refs untuk mencegah stale closure & memory leak timer/sensor
   const lastShakeTimeRef = useRef(0);
   const lastAccRef = useRef({ x: 0, y: 0, z: 0 });
   const isShakeRefreshingRef = useRef(false);
+  const shakeTimerRef = useRef(null);
+  const scheduleTimerRef = useRef(null);
+
+  // WEEK 13 – ANGGOTA 3: Unmount cleanup untuk semua timer aktif
+  useEffect(() => {
+    return () => {
+      if (shakeTimerRef.current) {
+        clearTimeout(shakeTimerRef.current);
+        shakeTimerRef.current = null;
+      }
+      if (scheduleTimerRef.current) {
+        clearTimeout(scheduleTimerRef.current);
+        scheduleTimerRef.current = null;
+      }
+    };
+  }, []);
   const activeTabRef = useRef(currentTab);
   const isModalActiveRef = useRef(false);
 
@@ -2724,8 +2746,12 @@ function StudyMateApp() {
     } finally {
       isShakeRefreshingRef.current = false;
       setIsShakeRefreshing(false);
-      // Auto-hide floating toast setelah 2.8 detik
-      setTimeout(() => {
+      // Auto-hide floating toast setelah 2.8 detik (dibersihkan jika dipicu ulang / unmount)
+      if (shakeTimerRef.current) {
+        clearTimeout(shakeTimerRef.current);
+      }
+      shakeTimerRef.current = setTimeout(() => {
+        shakeTimerRef.current = null;
         setShakeBanner((prev) => (prev ? { ...prev, visible: false } : null));
       }, 2800);
     }
@@ -2735,10 +2761,11 @@ function StudyMateApp() {
    * Accelerometer Shake Detection Listener:
    * Membaca nilai sensor X, Y, Z secara internal tanpa menampilkan angka pada UI.
    * Menggunakan perhitungan magnitude dan delta dengan threshold dan cooldown.
-   * Subscription otomatis dimatikan jika toggle preferensi dimatikan oleh pengguna.
+   * WEEK 13 – ANGGOTA 3: Hanya aktif saat user login & aplikasi di foreground ('active')
+   * agar tidak menguras CPU/baterai di background.
    */
   useEffect(() => {
-    if (settings.shakeToRefresh === false) {
+    if (settings.shakeToRefresh === false || !isAuthenticated || appState !== 'active') {
       return;
     }
 
@@ -2768,7 +2795,7 @@ function StudyMateApp() {
     return () => {
       subscription && subscription.remove();
     };
-  }, [settings.shakeToRefresh]);
+  }, [settings.shakeToRefresh, isAuthenticated, appState]);
 
   // =================================================================
   // WEEK 8 – ANGGOTA 2: Asynchronous useEffect dengan Tab Synchronization & Cleanup
@@ -3971,7 +3998,11 @@ function StudyMateApp() {
 
   const processScheduleFile = (fileName) => {
     setIsParsingSchedule(true);
-    setTimeout(async () => {
+    if (scheduleTimerRef.current) {
+      clearTimeout(scheduleTimerRef.current);
+    }
+    scheduleTimerRef.current = setTimeout(async () => {
+      scheduleTimerRef.current = null;
       setIsParsingSchedule(false);
       Alert.alert(
         'Jadwal Berhasil Dianalisis! 🚀',
@@ -3994,15 +4025,50 @@ function StudyMateApp() {
 
   // =================================================================
   // 7. COMPUTED DATA & DASHBOARD STATS
+  // WEEK 13 – ANGGOTA 2: useMemo & useCallback untuk mencegah komputasi ulang
+  // dan menjaga stabilitas referensi fungsi pada komponen React.memo
   // =================================================================
   const totalMaterials = materials.length;
-  const studiedMaterialsCount = materials.filter((m) => m.isStudied).length;
+  const studiedMaterialsCount = useMemo(
+    () => materials.filter((m) => m.isStudied).length,
+    [materials]
+  );
   const unstudiedMaterialsCount = totalMaterials - studiedMaterialsCount;
   const studyProgressPercent =
     totalMaterials > 0 ? Math.round((studiedMaterialsCount / totalMaterials) * 100) : 0;
 
-  const activeTasksCount = tasks.filter((t) => !t.completed).length;
-  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const activeTasksCount = useMemo(
+    () => tasks.filter((t) => !t.completed).length,
+    [tasks]
+  );
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  // Peta statistik materi per mata kuliah (O(materials) sekali, bukan O(courses*materials))
+  const courseMaterialStatsMap = useMemo(() => {
+    const map = {};
+    materials.forEach((m) => {
+      if (!m.courseId) return;
+      if (!map[m.courseId]) {
+        map[m.courseId] = { total: 0, studied: 0 };
+      }
+      map[m.courseId].total += 1;
+      if (m.isStudied) map[m.courseId].studied += 1;
+    });
+    return map;
+  }, [materials]);
+
+  const activeTasks = useMemo(() => tasks.filter((t) => !t.completed), [tasks]);
+  const completedTasks = useMemo(() => tasks.filter((t) => t.completed), [tasks]);
+
+  const handleOpenNotifModal = useCallback(() => setNotifModalVisible(true), []);
+  const handlePreviewPhoto = useCallback((m) => setViewingPhotoMaterial(m), []);
+  const handleSelectCourseAndOpenMaterials = useCallback((course) => {
+    setSelectedCourseFilter(course.id);
+    setCurrentTab('Materials');
+  }, []);
 
   const filteredMaterials = useMemo(() => {
     return materials.filter((item) => {
@@ -4616,86 +4682,88 @@ function StudyMateApp() {
   );
 
   // SCREEN 2: DAFTAR MATA KULIAH & DETAIL PERTEMUAN (Anggota 2)
+  // WEEK 13 – ANGGOTA 2: Virtualized FlatList rendering
   const renderCoursesScreen = () => (
-    <ScrollView
+    <FlatList
       style={styles.screenContainer}
       contentContainerStyle={[
         styles.scrollContent,
         { paddingBottom: scrollContentPaddingBottom },
       ]}
       showsVerticalScrollIndicator={false}
-    >
-      <AppHeader
-        title="Mata Kuliah"
-        subtitle="Semester Ganjil 2026/2027"
-        unreadCount={unreadNotifCount}
-        onOpenNotif={() => setNotifModalVisible(true)}
-      />
+      data={courses}
+      keyExtractor={(item) => String(item.id)}
+      initialNumToRender={8}
+      maxToRenderPerBatch={6}
+      windowSize={5}
+      removeClippedSubviews={Platform.OS === 'android'}
+      ListHeaderComponent={
+        <>
+          <AppHeader
+            title="Mata Kuliah"
+            subtitle="Semester Ganjil 2026/2027"
+            unreadCount={unreadNotifCount}
+            onOpenNotif={handleOpenNotifModal}
+          />
 
-      {/* Week 6: Offline Banner */}
-      <OfflineBanner
-        isOffline={isOffline}
-        onRetry={handleRefreshCourses}
-        isRetrying={coursesLoading || isCheckingConnection}
-      />
+          {/* Week 6: Offline Banner */}
+          <OfflineBanner
+            isOffline={isOffline}
+            onRetry={handleRefreshCourses}
+            isRetrying={coursesLoading || isCheckingConnection}
+          />
 
-      {/* Week 6: Error State dengan tombol Retry */}
-      {coursesError && (
-        <ApiErrorCard
-          title="Koneksi Data Mata Kuliah"
-          message={coursesError}
-          onRetry={handleRefreshCourses}
-          isRetrying={coursesLoading}
-        />
-      )}
+          {/* Week 6: Error State dengan tombol Retry */}
+          {coursesError && (
+            <ApiErrorCard
+              title="Koneksi Data Mata Kuliah"
+              message={coursesError}
+              onRetry={handleRefreshCourses}
+              isRetrying={coursesLoading}
+            />
+          )}
 
-      {/* Week 6: Loading State */}
-      {coursesLoading && <InlineLoadingIndicator message="Memperbarui data mata kuliah..." />}
+          {/* Week 6: Loading State */}
+          {coursesLoading && <InlineLoadingIndicator message="Memperbarui data mata kuliah..." />}
 
-      <View style={styles.screenBannerRow}>
-        <Text style={styles.screenBannerText}>
-          Kelola materi perkuliahan berdasarkan mata kuliah dan pertemuan 1-16 secara terstruktur.
-        </Text>
-        <TouchableOpacity
-          style={styles.primaryAddButton}
-          onPress={() => {
-            setEditingCourse(null);
-            setCourseModalVisible(true);
-          }}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="add" size={18} color="#FFFFFF" />
-          <Text style={styles.primaryAddButtonText}>Tambah</Text>
-        </TouchableOpacity>
-      </View>
-
-      {courses.map((course) => {
-        const courseMaterials = materials.filter((m) => m.courseId === course.id);
-        const studied = courseMaterials.filter((m) => m.isStudied).length;
-
+          <View style={styles.screenBannerRow}>
+            <Text style={styles.screenBannerText}>
+              Kelola materi perkuliahan berdasarkan mata kuliah dan pertemuan 1-16 secara terstruktur.
+            </Text>
+            <TouchableOpacity
+              style={styles.primaryAddButton}
+              onPress={() => {
+                setEditingCourse(null);
+                setCourseModalVisible(true);
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="add" size={18} color="#FFFFFF" />
+              <Text style={styles.primaryAddButtonText}>Tambah</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      }
+      renderItem={({ item: course }) => {
+        const stats = courseMaterialStatsMap[course.id] || { total: 0, studied: 0 };
         return (
           <CourseCard
-            key={course.id}
             course={course}
-            materialCount={courseMaterials.length}
-            studiedCount={studied}
-            onPress={() => {
-              setSelectedCourseFilter(course.id);
-              setCurrentTab('Materials');
-            }}
+            materialCount={stats.total}
+            studiedCount={stats.studied}
+            onPress={handleSelectCourseAndOpenMaterials}
           />
         );
-      })}
-
-      {courses.length === 0 && (
+      }}
+      ListEmptyComponent={
         <EmptyState
           title="Belum Ada Mata Kuliah"
           subtitle="Tambahkan mata kuliah atau unggah jadwal kuliah untuk membuat otomatis."
           actionText="+ Tambah Mata Kuliah"
           onAction={() => setCourseModalVisible(true)}
         />
-      )}
-    </ScrollView>
+      }
+    />
   );
 
   // SCREEN 3: KATALOG MATERI - SEARCH & FILTER (Anggota 2)
@@ -4895,58 +4963,62 @@ function StudyMateApp() {
           </ScrollView>
         </View>
 
-        {/* Scrollable Materials List with bottom padding */}
-        <ScrollView
+        {/* Virtualized Materials List with bottom padding (WEEK 13: FlatList) */}
+        <FlatList
           style={{ flex: 1, paddingHorizontal: 16 }}
           contentContainerStyle={{
             paddingTop: 8,
             paddingBottom: scrollContentPaddingBottom,
           }}
           showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.listHeaderRow}>
-            <Text style={styles.listCountText}>
-              Menampilkan {filteredMaterials.length} materi
-            </Text>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {/* WEEK 7 – ANGGOTA 1 & 2: Tombol Scan Materi Kamera HP */}
-              <TouchableOpacity
-                style={styles.scanMaterialBtn}
-                onPress={() => setIsScannerVisible(true)}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="camera" size={15} color="#FFFFFF" />
-                <Text style={styles.scanMaterialBtnText}>Scan Materi</Text>
-              </TouchableOpacity>
+          data={filteredMaterials}
+          keyExtractor={(item) => String(item.id)}
+          initialNumToRender={6}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          removeClippedSubviews={Platform.OS === 'android'}
+          ListHeaderComponent={
+            <View style={styles.listHeaderRow}>
+              <Text style={styles.listCountText}>
+                Menampilkan {filteredMaterials.length} materi
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {/* WEEK 7 – ANGGOTA 1 & 2: Tombol Scan Materi Kamera HP */}
+                <TouchableOpacity
+                  style={styles.scanMaterialBtn}
+                  onPress={() => setIsScannerVisible(true)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="camera" size={15} color="#FFFFFF" />
+                  <Text style={styles.scanMaterialBtnText}>Scan Materi</Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.addMaterialSmallBtn}
-                onPress={() => {
-                  setEditingMaterial(null);
-                  setMaterialModalVisible(true);
-                }}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="cloud-upload" size={14} color="#FFFFFF" />
-                <Text style={styles.addMaterialSmallBtnText}>Upload</Text>
-              </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.addMaterialSmallBtn}
+                  onPress={() => {
+                    setEditingMaterial(null);
+                    setMaterialModalVisible(true);
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="cloud-upload" size={14} color="#FFFFFF" />
+                  <Text style={styles.addMaterialSmallBtnText}>Upload</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
-
-          {filteredMaterials.map((item) => (
+          }
+          renderItem={({ item }) => (
             <MaterialCard
-              key={item.id}
               material={item}
-              onPress={(m) => handleOpenAiAssistant(m)}
+              onPress={handleOpenAiAssistant}
               onToggleStudied={handleToggleMaterialStudied}
               onOpenAi={handleOpenAiAssistant}
               onOpenNotes={handleOpenNotes}
               onDelete={handleDeleteMaterial}
-              onPreviewImage={(m) => setViewingPhotoMaterial(m)}
+              onPreviewImage={handlePreviewPhoto}
             />
-          ))}
-
-          {filteredMaterials.length === 0 && (
+          )}
+          ListEmptyComponent={
             <View style={{ alignItems: 'center', marginTop: 32, paddingHorizontal: 20 }}>
               <Ionicons name="document-text-outline" size={52} color={COLORS.textMuted} />
               <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textPrimary, marginTop: 12 }}>
@@ -4977,17 +5049,14 @@ function StudyMateApp() {
                 </TouchableOpacity>
               </View>
             </View>
-          )}
-        </ScrollView>
+          }
+        />
       </View>
     );
   };
 
   // SCREEN 4: PENGELOLAAN TUGAS DAN DEADLINE (Anggota 2)
   const renderTasksScreen = () => {
-    const activeTasks = tasks.filter((t) => !t.completed);
-    const completedTasks = tasks.filter((t) => t.completed);
-
     return (
       <ScrollView
         style={styles.screenContainer}
@@ -6107,10 +6176,14 @@ function StudyMateApp() {
    * BATTERY: hanya update setiap 15 detik atau 20 meter perpindahan.
    */
   const handleStartLocationWatch = async () => {
-    if (locationSubRef.current) return; // Jangan duplikasi subscription
+    if (locationSubRef.current || isLocationWatchWantedRef.current) return; // Jangan duplikasi subscription
+    isLocationWatchWantedRef.current = true;
     try {
       const { status } = await Location.getForegroundPermissionsAsync();
-      if (status !== 'granted') return;
+      if (status !== 'granted' || !isLocationWatchWantedRef.current) {
+        isLocationWatchWantedRef.current = false;
+        return;
+      }
       const sub = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.Balanced,
@@ -6131,8 +6204,14 @@ function StudyMateApp() {
           });
         }
       );
+      // Jika pengguna sudah meninggalkan halaman Location sebelum promise selesai, langsung bersihkan
+      if (!isLocationWatchWantedRef.current) {
+        sub.remove();
+        return;
+      }
       locationSubRef.current = sub;
     } catch (e) {
+      isLocationWatchWantedRef.current = false;
       // Subscription gagal — tidak perlu crash aplikasi
     }
   };
@@ -6142,6 +6221,7 @@ function StudyMateApp() {
    * Menghentikan subscription lokasi dan membersihkan resource.
    */
   const handleStopLocationWatch = () => {
+    isLocationWatchWantedRef.current = false;
     if (locationSubRef.current) {
       locationSubRef.current.remove();
       locationSubRef.current = null;
@@ -7401,7 +7481,7 @@ function SmartMaterialScannerModal({ visible, courses, insets, onClose, onSaveMa
 
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images'],
-        quality: 0.85,
+        quality: 0.7, // WEEK 13: Kompresi gambar lebih efisien memori tanpa mengurangi keterbacaan teks
         allowsEditing: false,
       });
 
